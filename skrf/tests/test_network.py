@@ -3226,6 +3226,24 @@ class NetworkTestCase(unittest.TestCase):
         # s_act should be equal to s22 if a = [0,1]
         np.testing.assert_array_almost_equal(self.ntwk1.s_active([0, 1])[:,1], s_ref[:,1,1])
 
+    def test_s_active_preserves_excitation(self):
+        a = np.array([1, 0], dtype=complex)
+        self.ntwk1.s_active(a)
+        np.testing.assert_array_equal(a, [1, 0])
+
+    def test_s_active_read_only_excitation(self):
+        a = np.array([1, 1j])
+        a.flags.writeable = False
+        s = self.ntwk1.s
+        np.testing.assert_allclose(s2s_active(s, a), (s @ a) / a)
+
+    def test_s_active_undriven_port(self):
+        # An ideal thru has no reflection at port 1 when port 2 is undriven,
+        # regardless of the amplitude at port 1.
+        s = np.array([[[0, 1], [1, 0]]], dtype=complex)
+        active = s2s_active(s, [1e-9, 0])
+        self.assertEqual(active[0, 0], 0)
+
     def test_z_y_active_complex_z0(self):
         """
         Compare the active Z and Y-parameters with V/I of a network where
