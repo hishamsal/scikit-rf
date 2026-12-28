@@ -9293,8 +9293,9 @@ def s2s_active(s: np.ndarray, a:np.ndarray) -> np.ndarray:
 
     """
     a = np.asarray(a, dtype=complex)
-    a[a == 0] = 1e-12  # solve numerical singularity
-    s_act = np.einsum('fmi,i,m->fm', s, a, np.reciprocal(a))
+    # Guard the division without adding an incident wave at undriven ports.
+    denominator = np.where(a == 0, 1e-12, a)
+    s_act = np.einsum('fmi,i,m->fm', s, a, np.reciprocal(denominator))
     return s_act  # shape : (n_freqs, n_ports)
 
 def s2z_active(s: np.ndarray, z0: NumberLike, a: np.ndarray, s_def: SdefT = S_DEF_DEFAULT) -> np.ndarray:
