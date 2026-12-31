@@ -3166,6 +3166,44 @@ class NetworkTestCase(unittest.TestCase):
         self.assertTrue(np.allclose(net.z0, np.array([[100,25,50]])))
         self.assertTrue(np.allclose(net.s, gmm))
 
+    def test_mixed_mode_equal_pair_impedances(self):
+        # The pairs have different, frequency-dependent references. Port 4 stays single-ended.
+        z0 = np.array([[42 + 3j, 42 + 3j, 61 - 2j, 61 - 2j, 50],
+                       [48 - 1j, 48 - 1j, 55 + 4j, 55 + 4j, 75]])
+        # Independent check in terms of voltages and currents: V_mm = T V_se,
+        # I_mm = inv(T.T) I_se, so Z_mm = T Z_se T.T.
+        t = np.array([[1, -1, 0, 0, 0],
+                      [0, 0, 1, -1, 0],
+                      [0.5, 0.5, 0, 0, 0],
+                      [0, 0, 0.5, 0.5, 0],
+                      [0, 0, 0, 0, 1]])
+        rng = np.random.default_rng(0)
+        s = 0.1 * (rng.standard_normal((2, 5, 5)) + 1j * rng.standard_normal((2, 5, 5)))
+        for s_def in S_DEFINITIONS:
+            net = rf.Network(f=[1, 2], s=s, z0=z0, s_def=s_def)
+            z_mm = t @ net.z @ t.T
+            net.se2gmm(p=2)
+            np.testing.assert_allclose(net.z, z_mm, rtol=1e-12, atol=1e-12)
+            net.gmm2se(p=2)
+            np.testing.assert_allclose(net.s, s, rtol=1e-12, atol=1e-12)
+            np.testing.assert_array_equal(net.z0, z0)
+
+    def test_mixed_mode_matched_loads(self):
+        # Changing basis must not introduce reflections in a perfectly matched load.
+        net = rf.Network(f=[1], s=np.zeros((1, 2, 2)), z0=50)
+        net.se2gmm(p=1, z0_mm=[100, 25])
+        np.testing.assert_array_equal(net.s, 0)
+        net.gmm2se(p=1, z0_se=50)
+        np.testing.assert_array_equal(net.s, 0)
+
+    def test_mixed_mode_small_impedance_mismatch(self):
+        # Only the last frequency needs renormalization. A tolerance check would miss it.
+        net = rf.Network(f=[1, 2], s=np.zeros((2, 2, 2)), z0=50)
+        z_diff = 100.0001
+        net.se2gmm(p=1, z0_mm=[[100, 25], [z_diff, 25]])
+        reflection = (100 - z_diff) / (100 + z_diff)
+        np.testing.assert_allclose(net.s[:, 0, 0], [0, reflection], atol=1e-15)
+
     def test_se2gmm_renorm(self):
         # Test that se2gmm renormalization is compatible with network renormalization
         freq = rf.Frequency(1, 1, 1, unit='GHz')
