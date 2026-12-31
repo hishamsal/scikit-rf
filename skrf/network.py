@@ -4440,6 +4440,12 @@ class Network:
             z0_p = np.broadcast_to(z0_mm, shape)
             _z0_mm[:,:2*p] = z0_p
             z0_mm = _z0_mm
+
+        if self._has_natural_mode_impedances(p, self.z0, z0_mm):
+            self.s = self._mixed_mode_waves(p, inverse=False)
+            self.z0 = z0_mm
+            return
+
         Xi_tilde_11, Xi_tilde_12, Xi_tilde_21, Xi_tilde_22 = self._Xi_tilde(p, self.z0, z0_mm, s_def)
         A = Xi_tilde_21 + np.einsum('...ij,...jk->...ik', Xi_tilde_22, self.s)
         B = Xi_tilde_11 + np.einsum('...ij,...jk->...ik', Xi_tilde_12, self.s)
@@ -4576,6 +4582,12 @@ class Network:
             z0_p = np.broadcast_to(z0_se, shape)
             _z0_se[:,:2*p] = z0_p
             z0_se = _z0_se
+
+        if self._has_natural_mode_impedances(p, z0_se, self.z0):
+            self.s = self._mixed_mode_waves(p, inverse=True)
+            self.z0 = z0_se
+            return
+
         Xi_tilde_11, Xi_tilde_12, Xi_tilde_21, Xi_tilde_22 = self._Xi_tilde(p, z0_se, self.z0, s_def)
         A = Xi_tilde_22 - np.einsum('...ij,...jk->...ik', self.s, Xi_tilde_12)
         # Note that B sign is incorrect in the paper. Inverted B here gives the
@@ -4585,6 +4597,37 @@ class Network:
         self.z0 = z0_se
 
     # generalized mixed mode supplement functions
+    def _has_natural_mode_impedances(self, p: int, z0_se: np.ndarray, z0_mm: np.ndarray) -> bool:
+        # A mismatch at even one frequency requires the general transformation.
+        z = z0_se[:, :2*p:2]
+        return (
+            self.s_def in S_DEFINITIONS
+            and np.array_equal(z, z0_se[:, 1:2*p:2])
+            and np.all(z.real > 0) and np.all(np.isfinite(z))
+            and np.array_equal(z0_mm[:, :p], 2*z)
+            and np.array_equal(z0_mm[:, p:2*p], z/2)
+        )
+
+    def _mixed_mode_waves(self, p: int, inverse: bool) -> np.ndarray:
+        # For equal references Z in a pair and mode references 2Z and Z/2,
+        # incident and reflected waves transform independently. Apply the
+        # same orthogonal change of basis to the rows and columns of S.
+        s = np.asarray(self.s)
+        for _ in range(2):
+            out = np.empty_like(s)
+            if inverse:
+                differential, common = s[:, :p], s[:, p:2*p]
+                out[:, :2*p:2] = common + differential
+                out[:, 1:2*p:2] = common - differential
+            else:
+                positive, negative = s[:, :2*p:2], s[:, 1:2*p:2]
+                out[:, :p] = positive - negative
+                out[:, p:2*p] = positive + negative
+            out[:, :2*p] *= 1 / np.sqrt(2)
+            out[:, 2*p:] = s[:, 2*p:]
+            s = out.swapaxes(1, 2)
+        return s
+
     _T = np.array([[1, 0, -1, 0], [0, 0.5, 0, -0.5], [0.5, 0, 0.5, 0], [0, 1, 0, 1]])  # (5)
 
     def _m(self, z0: np.ndarray, s_def : str) -> np.ndarray:
