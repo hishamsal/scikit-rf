@@ -1364,61 +1364,37 @@ class Circuit:
             Scattering parameters of the circuit for the external ports.
             Shape `f x nb_ports x nb_ports`
         """
-        # The external S-matrix is the submatrix corresponding to external ports:
-        # port_indexes = self.port_indexes
-        # a, b = np.meshgrid(port_indexes, port_indexes, indexing='ij')
-        # S_ext = self.s[:, a, b]
+        # Order the ports as external (e), then internal (i). Since _C() excludes
+        # external ports, their rows in T = -C @ X are zero. Thus
+        #   I + T = [[I, 0], [T_ie, I + T_ii]]
+        # and the external block of S = X @ inv(I + T) is
+        #   S_ee = X_ee - X_ei @ solve(I + T_ii, T_ie).
+        external = np.asarray(self.port_indexes, dtype=int)
+        internal = np.delete(np.arange(self.dim), external)
+        x = self.X_F
+        s_ext = x[:, external[:, None], external]
 
-        # Instead of calculating all S-parameters and taking a submatrix,
-        # the following faster approach only calculates external the S-parameters
-        # from block-matrix operations.
-        # generate index lists of internal and external ports
-        port_indexes = self.port_indexes
-        in_idxs = [(i,) for i in range(self.dim) if i not in port_indexes]
-        ext_idxs = [(i,) for i in port_indexes]
-        ext_l, in_l = len(ext_idxs), len(in_idxs)
+        if internal.size:
+            # Advanced indexing copies just the required blocks, leaving the cached T unchanged.
+            t = self.T
+            lhs = t[:, internal[:, None], internal]
+            np.einsum('...ii->...i', lhs)[:] += 1
+            rhs = t[:, internal[:, None], external]
+            try:
+                solution = np.linalg.solve(lhs, rhs)
+            except np.linalg.LinAlgError:
+                warnings.warn('Singular matrix detected, using numpy.linalg.lstsq instead.',
+                              RuntimeWarning, stacklevel=2)
+                # lstsq only accepts 2D arrays, so solve one frequency at a time.
+                solution = np.empty_like(rhs)
+                for i in range(self.frequency.npoints):
+                    solution[i] = np.linalg.lstsq(lhs[i], rhs[i], rcond=None)[0]
 
-        # generate index slices for each sub-matrices
-        idx_a, idx_b, idx_c, idx_d = (
-            np.repeat(i, l, axis=1)
-            for i, l in (
-                (ext_idxs, ext_l),
-                (ext_idxs, in_l),
-                (in_idxs, ext_l),
-                (in_idxs, in_l),
-            )
-        )
+            # Release the solve inputs before allocating the external port product.
+            del lhs, rhs
+            s_ext -= x[:, external[:, None], internal] @ solution
 
-        # sub-matrices index, Matrix = [[A, B], [C, D]]]
-        A_idx = (slice(None), idx_a, idx_a.T)
-        B_idx = (slice(None), idx_b, idx_c.T)
-        C_idx = (slice(None), idx_c, idx_b.T)
-        D_idx = (slice(None), idx_d, idx_d.T)
-
-        # Get the buffer of global matrix in f-order [X_T] and intermediate temporary matrix [T]
-        # [T] = - [C] @ [X]
-        x, t = self.X_F, np.array(self.T)
-        np.einsum('...ii->...i', t)[:] += 1
-
-        # Get the sub-matrices of inverse of intermediate temporary matrix t
-        # The method np.linalg.solve(A, B) is equivalent to np.inv(A) @ B, but more efficient
-        try:
-            tmp_mat = np.linalg.solve(t[D_idx], t[C_idx])
-        except np.linalg.LinAlgError:
-            warnings.warn('Singular matrix detected, using numpy.linalg.lstsq instead.', RuntimeWarning, stacklevel=2)
-            # numpy.linalg.lstsq only works for 2D arrays, so we need to loop over frequencies
-            tmp_mat = np.zeros((self.frequency.npoints, len(in_idxs), len(ext_idxs)), dtype='complex')
-            for i in range(self.frequency.npoints):
-                tmp_mat[i, :, :] = np.linalg.lstsq(t[i, D_idx[1], D_idx[2]], t[i, C_idx[1], C_idx[2]], rcond=None)[0]
-
-        # Get the external S-parameters for the external ports
-        # Calculated by multiplying the sub-matrices of x and t
-        S_ext = (x[A_idx] - x[B_idx] @ tmp_mat) @ np.linalg.inv(
-            t[A_idx] - t[B_idx] @ tmp_mat
-        )
-
-        S_ext = s2s(S_ext, self.port_z0, S_DEF_DEFAULT, 'traveling')
-        return S_ext  # shape (nb_frequency, nb_ports, nb_ports)
+        return s2s(s_ext, self.port_z0, S_DEF_DEFAULT, 'traveling')
 
     @property
     def network(self) -> Network:
