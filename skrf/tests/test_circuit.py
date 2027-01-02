@@ -7,7 +7,7 @@ from numpy.testing import assert_array_almost_equal
 import skrf as rf
 from skrf.circuit import Circuit
 from skrf.constants import INF, K_BOLTZMANN, S_DEF_DEFAULT, T0
-from skrf.network import connect, innerconnect, renormalize_s, s2s
+from skrf.network import connect, impedance_mismatch, innerconnect, renormalize_s, s2s
 
 
 class CircuitTestConstructor(unittest.TestCase):
@@ -66,6 +66,24 @@ class CircuitTestConstructor(unittest.TestCase):
                        [(self.ntwk1, 1), (self.ntwk2, 0)],
                        [(self.ntwk2, 1), (self.port1, 0)]]
         self.assertRaises(AttributeError, Circuit, connections)
+
+    def test_direct_port_connection(self):
+        """Two ports joined without an internal network form an impedance step."""
+        for z0 in (75, 75 + 10j):
+            with self.subTest(z0=z0):
+                port = Circuit.Port(self.freq, name='Port2', z0=z0)
+                circuit = Circuit([[(self.port1, 0), (port, 0)]])
+                expected = impedance_mismatch(self.port1.z0[:, 0], port.z0[:, 0], s_def=S_DEF_DEFAULT)
+                np.testing.assert_allclose(circuit.network.s, expected)
+
+    def test_s_external_singular(self):
+        """An isolated open makes the internal solve singular without affecting the two-port."""
+        isolated = Circuit.Open(self.freq, name='isolated')
+        circuit = Circuit([[(self.port1, 0), (self.ntwk1, 0)],
+                           [(self.ntwk1, 1), (self.port2, 0)],
+                           [(isolated, 0)]])
+        with self.assertWarnsRegex(RuntimeWarning, 'Singular matrix detected'):
+            np.testing.assert_allclose(circuit.s_external, self.ntwk1.s)
 
     def test_s_active(self):
         """
